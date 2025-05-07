@@ -1,0 +1,14 @@
+{
+  "class": {
+    "0": "cnh_frente",
+    "1": "cnh_verso",
+    "2": "ctps_frente",
+    "3": "ctps_verso",
+    "4": "passport_frente",
+    "5": "passport_verso",
+    "6": "rg_frente",
+    "7": "rg_verso",
+    "8": "rnm_frente",
+    "9": "rnm_verso"
+  }
+}
