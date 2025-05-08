@@ -17,12 +17,12 @@ const config = {
   input_shape: input_shape,
   tensor_topk: new ort.Tensor("int32", new Int32Array([topk])),
   tensor_iou_threshold: new ort.Tensor(
-    "float32",
-    new Float32Array([iou_threshold])
+    "float16",
+    new Float16Array([iou_threshold])
   ),
   tensor_score_threshold: new ort.Tensor(
-    "float32",
-    new Float32Array([score_threshold])
+    "float16",
+    new Float16Array([score_threshold])
   ),
 };
 

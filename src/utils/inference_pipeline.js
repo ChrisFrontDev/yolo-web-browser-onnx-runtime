@@ -6,63 +6,9 @@ import * as ort from "onnxruntime-web/webgpu";
  * @property {ort.InferenceSession} nms - nms session.
  * @property {[Number]} input_shape  - input shape of the model.
  * @property {ort.Tensor<Int32Array>} tensor_topk - Topk value for nms, must be Int32Array.
- * @property {ort.Tensor<Float32Array>} tensor_iou_threshold - IOU threshold for nms.
- * @property {ort.Tensor<Float32Array>} tensor_score_threshold - Score threshold for nms.
+ * @property {ort.Tensor<Float16Array>} tensor_iou_threshold - IOU threshold for nms.
+ * @property {ort.Tensor<Float16Array>} tensor_score_threshold - Score threshold for nms.
  */
-
-/**
- * Helper function to convert Float32Array to Float16
- * @param {Float32Array} float32Data - Input float32 data
- * @returns {Uint16Array} - Float16 data as Uint16Array
- */
-const convertToFloat16 = (float32Data) => {
-  // Create a buffer for the float16 data
-  const float16Buffer = new Uint16Array(float32Data.length);
-  
-  for (let i = 0; i < float32Data.length; i++) {
-    const float32 = float32Data[i];
-    
-    // Handle special cases
-    if (isNaN(float32)) {
-      float16Buffer[i] = 0x7E00; // NaN
-      continue;
-    }
-    if (!isFinite(float32)) {
-      float16Buffer[i] = float32 > 0 ? 0x7C00 : 0xFC00; // +/-Infinity
-      continue;
-    }
-    if (float32 === 0) {
-      float16Buffer[i] = float32 === 0 ? 0x0000 : 0x8000; // +/-0
-      continue;
-    }
-    
-    // Extract sign bit
-    const sign = float32 < 0 ? 0x8000 : 0;
-    const absFloat = Math.abs(float32);
-    
-    // Handle denormal numbers and underflow
-    if (absFloat < 6.103515625e-5) {
-      float16Buffer[i] = sign;
-      continue;
-    }
-    
-    // Handle overflow
-    if (absFloat > 65504) {
-      float16Buffer[i] = sign | 0x7C00;
-      continue;
-    }
-    
-    // Normal numbers - calculate exponent and mantissa
-    const exponent = Math.floor(Math.log2(absFloat));
-    const mantissa = Math.round((absFloat / Math.pow(2, exponent) - 1) * 1024);
-    
-    // Combine into float16 format
-    const e = exponent + 15;
-    float16Buffer[i] = sign | (e << 10) | mantissa;
-  }
-  
-  return float16Buffer;
-};
 
 /**
  * Yolov11 inference pipeline.
@@ -81,12 +27,10 @@ export const inference_pipeline = async (input_el, sessionsConfig) => {
 
   src_mat.delete();
 
-  // Convert float32 to float16 for YOLO model input
-  const float16Data = convertToFloat16(src_mat_preProcessed.data32F);
-  
+  // Create Float16Array directly
   const input_tensor = new ort.Tensor(
     "float16",
-    float16Data,
+    new Float16Array(src_mat_preProcessed.data32F),
     [1, 3, div_height, div_width]
   );
   
@@ -98,15 +42,9 @@ export const inference_pipeline = async (input_el, sessionsConfig) => {
     images: input_tensor,
   });
 
-  // Convert output0 to float32 for NMS model
-  const output0Float32 = new ort.Tensor(
-    "float32",
-    new Float32Array(output0.data),
-    output0.dims
-  );
-
+  // Pass float16 output directly to NMS model
   const { output_selected } = await sessionsConfig.nms.run({
-    input: output0Float32,
+    input: output0,
     topk: sessionsConfig.tensor_topk,
     iou_threshold: sessionsConfig.tensor_iou_threshold,
     score_threshold: sessionsConfig.tensor_score_threshold,
@@ -114,7 +52,6 @@ export const inference_pipeline = async (input_el, sessionsConfig) => {
   const end = performance.now();
   
   output0.dispose();
-  output0Float32.dispose();
 
   // post process
   const results = [];
@@ -159,44 +96,44 @@ export const inference_pipeline = async (input_el, sessionsConfig) => {
  * @param {Number} input_height - Yolo model input height.
  * @returns {cv.Mat} Processed input mat.
  */
-const preProcess = (mat, input_width, input_height) => {
-  cv.cvtColor(mat, mat, cv.COLOR_RGBA2RGB);
+// const preProcess = (mat, input_width, input_height) => {
+//   cv.cvtColor(mat, mat, cv.COLOR_RGBA2RGB);
 
-  // Resize to dimensions divisible by 32
-  const [div_width, div_height] = divStride(32, mat.cols, mat.rows);
-  cv.resize(mat, mat, new cv.Size(div_width, div_height));
+//   // Resize to dimensions divisible by 32
+//   const [div_width, div_height] = divStride(32, mat.cols, mat.rows);
+//   cv.resize(mat, mat, new cv.Size(div_width, div_height));
 
-  // Padding to square
-  const max_dim = Math.max(div_width, div_height);
-  const right_pad = max_dim - div_width;
-  const bottom_pad = max_dim - div_height;
-  cv.copyMakeBorder(
-    mat,
-    mat,
-    0,
-    bottom_pad,
-    0,
-    right_pad,
-    cv.BORDER_CONSTANT,
-    new cv.Scalar(0, 0, 0)
-  );
+//   // Padding to square
+//   const max_dim = Math.max(div_width, div_height);
+//   const right_pad = max_dim - div_width;
+//   const bottom_pad = max_dim - div_height;
+//   cv.copyMakeBorder(
+//     mat,
+//     mat,
+//     0,
+//     bottom_pad,
+//     0,
+//     right_pad,
+//     cv.BORDER_CONSTANT,
+//     new cv.Scalar(0, 0, 0)
+//   );
 
-  // Calculate ratios
-  const xRatio = mat.cols / input_width;
-  const yRatio = mat.rows / input_height;
+//   // Calculate ratios
+//   const xRatio = mat.cols / input_width;
+//   const yRatio = mat.rows / input_height;
 
-  // Resize to input dimensions and normalize to [0, 1]
-  const preProcessed = cv.blobFromImage(
-    mat,
-    1 / 255.0,
-    new cv.Size(input_width, input_height),
-    new cv.Scalar(0, 0, 0),
-    false,
-    false
-  );
+//   // Resize to input dimensions and normalize to [0, 1]
+//   const preProcessed = cv.blobFromImage(
+//     mat,
+//     1 / 255.0,
+//     new cv.Size(input_width, input_height),
+//     new cv.Scalar(0, 0, 0),
+//     false,
+//     false
+//   );
 
-  return [preProcessed, xRatio, yRatio];
-};
+//   return [preProcessed, xRatio, yRatio];
+// };
 
 /**
  * Pre process input image.
