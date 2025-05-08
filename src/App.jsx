@@ -7,10 +7,10 @@ import { draw_bounding_boxes } from "./utils/draw_bounding_boxes";
 import classes from "./utils/yolo_classes.json";
 
 // config
-const input_shape = [1, 3, 320, 320];
-const topk = 50;
+const input_shape = [1, 3, 192, 192];
+const topk = 20;
 const iou_threshold = 0.45;
-const score_threshold = 0.5;
+const score_threshold = 0.6;
 
 // config tensor
 const config = {
@@ -55,6 +55,7 @@ function App() {
 
   // Add this at the top with other refs
   const inferenceRunning = useRef(false);
+  const lastResults = useRef(null);
 
   useEffect(() => {
     loadModel();
@@ -159,13 +160,14 @@ function App() {
       overlayRef.current.width = 0;
       overlayRef.current.height = 0;
     } else {
-      // start camera
+      // start camera with optimized settings for CPU
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {
           deviceId: cameraSelectorRef.current.value,
-          width: { ideal: 640, max: 1280 },
-          height: { ideal: 480, max: 720 },
-          frameRate: { ideal: 15, max: 30 }
+          width: { ideal: 320, max: 640 },
+          height: { ideal: 240, max: 480 },
+          frameRate: { ideal: 8, max: 12 },
+          facingMode: "environment"
         },
         audio: false,
       });
@@ -177,11 +179,19 @@ function App() {
   const handle_cameraLoad = useCallback(() => {
     const inputCanvasCtx = inputCanvasRef.current.getContext("2d", {
       willReadFrequently: true,
+      alpha: false
     });
-    inputCanvasCtx.canvas.width = cameraRef.current.videoWidth;
-    inputCanvasCtx.canvas.height = cameraRef.current.videoHeight;
-    overlayRef.current.width = cameraRef.current.videoWidth;
-    overlayRef.current.height = cameraRef.current.videoHeight;
+    
+    const processWidth = 320;
+    const processHeight = 240;
+    
+    inputCanvasCtx.canvas.width = processWidth;
+    inputCanvasCtx.canvas.height = processHeight;
+    overlayRef.current.width = processWidth;
+    overlayRef.current.height = processHeight;
+    
+    inputCanvasCtx.imageSmoothingEnabled = false;
+    
     handle_frame_continuous(inputCanvasCtx);
   }, [sessionsConfig]);
 
@@ -191,84 +201,48 @@ function App() {
         return;
       }
 
-      // Skip frames if previous inference is still running
       if (inferenceRunning.current) {
-        requestAnimationFrame(() => handle_frame_continuous(ctx));
+        setTimeout(() => handle_frame_continuous(ctx), 200);
         return;
       }
 
       inferenceRunning.current = true;
       
-      ctx.drawImage(
-        cameraRef.current,
-        0,
-        0,
-        cameraRef.current.videoWidth,
-        cameraRef.current.videoHeight
-      );
-
       try {
+        ctx.drawImage(
+          cameraRef.current,
+          0,
+          0,
+          ctx.canvas.width,
+          ctx.canvas.height
+        );
+
         const [results, results_inferenceTime] = await inference_pipeline(
           inputCanvasRef.current,
           sessionsConfig
         );
-        setDetails(results);
-        setInferenceTime(results_inferenceTime);
-        draw_bounding_boxes(results, overlayRef.current);
+
+        if (results.length > 0 || !lastResults.current || 
+            Math.abs(parseFloat(results_inferenceTime) - parseFloat(inferenceTime)) > 200) {
+          setDetails(results);
+          setInferenceTime(results_inferenceTime);
+          draw_bounding_boxes(results, overlayRef.current);
+          lastResults.current = results;
+        }
       } catch (error) {
         console.error("Inference error:", error);
       } finally {
         inferenceRunning.current = false;
       }
 
-      // Use setTimeout instead of requestAnimationFrame for lower-end devices
-      setTimeout(() => handle_frame_continuous(ctx), 100); // Cap at ~10 FPS
+      setTimeout(() => handle_frame_continuous(ctx), 250);
     },
-    [sessionsConfig]
+    [sessionsConfig, inferenceTime]
   );
 
   return (
     <>
-      <h1 className="my-8 text-4xl">Yolo Object Detection</h1>
-
-      <div
-        id="setting-container"
-        className=" flex flex-wrap justify-center items-center gap-2 w-full"
-      >
-        <div id="device-selector-container">
-          <label htmlFor="device-selector">Backend:</label>
-          <select name="device-selector" ref={deviceRef} onChange={loadModel}>
-            <option value="wasm">Wasm(cpu)</option>
-            <option value="webgpu">webGPU</option>
-          </select>
-        </div>
-        <div id="model-selector-container">
-          <label htmlFor="model-selector">Model:</label>
-          <select name="model-selector" ref={modelRef} onChange={loadModel}>
-            <option value="classify-model-roboflow-v2">classify-model-roboflow-v2</option>
-            {/* <option value="yolo11n-simplify-dynamic">yolo11n-2.6M</option>
-            <option value="yolo11s-simplify-dynamic">yolo11s-9.4M</option>
-            <option value="yolo11m-simplify-dynamic">yolo11m-20.1M</option> */}
-            {customModels.map((model, index) => (
-              <option key={index} value={model.url}>
-                {model.name}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div id="camera-selector-container">
-          <label htmlFor="camera-selector">Select Camera:</label>
-          <select ref={cameraSelectorRef}>
-            {cameras.map((camera, index) => (
-              <option key={index} value={camera.deviceId}>
-                {camera.label || `Camera ${index + 1}`}
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
-
-      <div id="btn-container" className=" flex justify-around z-50 absolute top-0 left-0 w-full">
+     <div id="btn-container" className=" flex justify-around z-50 absolute top-0 left-0 w-full">
         <button
           className="btn"
           disabled={camera_stream || !isModelLoaded}
@@ -312,6 +286,46 @@ function App() {
           <span>Add model</span>
         </label>
       </div>
+      <h1 className="my-8 text-4xl">Yolo Object Detection</h1>
+
+      <div
+        id="setting-container"
+        className=" flex flex-wrap justify-center items-center gap-2 w-full"
+      >
+        <div id="device-selector-container">
+          <label htmlFor="device-selector">Backend:</label>
+          <select name="device-selector" ref={deviceRef} onChange={loadModel}>
+            <option value="wasm">Wasm(cpu)</option>
+            <option value="webgpu">webGPU</option>
+          </select>
+        </div>
+        <div id="model-selector-container">
+          <label htmlFor="model-selector">Model:</label>
+          <select name="model-selector" ref={modelRef} onChange={loadModel}>
+            <option value="classify-model-roboflow-v2">classify-model-roboflow-v2</option>
+            {/* <option value="yolo11n-simplify-dynamic">yolo11n-2.6M</option>
+            <option value="yolo11s-simplify-dynamic">yolo11s-9.4M</option>
+            <option value="yolo11m-simplify-dynamic">yolo11m-20.1M</option> */}
+            {customModels.map((model, index) => (
+              <option key={index} value={model.url}>
+                {model.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div id="camera-selector-container">
+          <label htmlFor="camera-selector">Select Camera:</label>
+          <select ref={cameraSelectorRef}>
+            {cameras.map((camera, index) => (
+              <option key={index} value={camera.deviceId}>
+                {camera.label || `Camera ${index + 1}`}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+     
 
 
       <div className="bg-stone-700 shadow-lg relative flex justify-center items-center w-full max-w-full min-h-[300px]">
