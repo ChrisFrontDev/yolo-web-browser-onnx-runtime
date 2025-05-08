@@ -7,10 +7,10 @@ import { draw_bounding_boxes } from "./utils/draw_bounding_boxes";
 import classes from "./utils/yolo_classes.json";
 
 // config
-const input_shape = [1, 3, 640, 640];
-const topk = 100;
+const input_shape = [1, 3, 320, 320];
+const topk = 50;
 const iou_threshold = 0.45;
-const score_threshold = 0.45;
+const score_threshold = 0.5;
 
 // config tensor
 const config = {
@@ -52,6 +52,9 @@ function App() {
   // button Refs
   const openImageRef = useRef(null);
   const [isModelLoaded, setIsModelLoaded] = useState(false);
+
+  // Add this at the top with other refs
+  const inferenceRunning = useRef(false);
 
   useEffect(() => {
     loadModel();
@@ -160,6 +163,9 @@ function App() {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {
           deviceId: cameraSelectorRef.current.value,
+          width: { ideal: 640, max: 1280 },
+          height: { ideal: 480, max: 720 },
+          frameRate: { ideal: 15, max: 30 }
         },
         audio: false,
       });
@@ -184,21 +190,39 @@ function App() {
       if (!cameraRef.current.srcObject) {
         return;
       }
+
+      // Skip frames if previous inference is still running
+      if (inferenceRunning.current) {
+        requestAnimationFrame(() => handle_frame_continuous(ctx));
+        return;
+      }
+
+      inferenceRunning.current = true;
+      
       ctx.drawImage(
         cameraRef.current,
         0,
         0,
         cameraRef.current.videoWidth,
         cameraRef.current.videoHeight
-      ); // Draw frame to input <canvas>
-      const [results, results_inferenceTime] = await inference_pipeline(
-        inputCanvasRef.current,
-        sessionsConfig
       );
-      setDetails(results);
-      setInferenceTime(results_inferenceTime);
-      draw_bounding_boxes(results, overlayRef.current);
-      requestAnimationFrame(() => handle_frame_continuous(ctx));
+
+      try {
+        const [results, results_inferenceTime] = await inference_pipeline(
+          inputCanvasRef.current,
+          sessionsConfig
+        );
+        setDetails(results);
+        setInferenceTime(results_inferenceTime);
+        draw_bounding_boxes(results, overlayRef.current);
+      } catch (error) {
+        console.error("Inference error:", error);
+      } finally {
+        inferenceRunning.current = false;
+      }
+
+      // Use setTimeout instead of requestAnimationFrame for lower-end devices
+      setTimeout(() => handle_frame_continuous(ctx), 100); // Cap at ~10 FPS
     },
     [sessionsConfig]
   );
@@ -209,13 +233,13 @@ function App() {
 
       <div
         id="setting-container"
-        className="container text-lg flex justify-evenly gap-10"
+        className=" flex flex-wrap justify-center items-center gap-2 w-full"
       >
         <div id="device-selector-container">
           <label htmlFor="device-selector">Backend:</label>
           <select name="device-selector" ref={deviceRef} onChange={loadModel}>
-            <option value="webgpu">webGPU</option>
             <option value="wasm">Wasm(cpu)</option>
+            <option value="webgpu">webGPU</option>
           </select>
         </div>
         <div id="model-selector-container">
@@ -244,26 +268,7 @@ function App() {
         </div>
       </div>
 
-      <div className="container bg-stone-700 shadow-lg relative min-w-[640px] min-h-[320px] flex justify-center items-center">
-        <canvas ref={inputCanvasRef} hidden></canvas>
-        <video
-          className="block max-w-[720px] max-h-[640px] rounded-lg"
-          ref={cameraRef}
-          onLoadedData={handle_cameraLoad}
-          hidden={!camera_stream}
-          autoPlay
-        ></video>
-        <img
-          id="img"
-          ref={imgRef}
-          src={imgSrc}
-          onLoad={handle_ImageLoad}
-          className="block inset-0 max-w-[720px] max-h-[640px] rounded-lg"
-        />
-        <canvas ref={overlayRef} className="absolute"></canvas>
-      </div>
-
-      <div id="btn-container" className="container flex justify-around">
+      <div id="btn-container" className=" flex justify-around z-50 absolute top-0 left-0 w-full">
         <button
           className="btn"
           disabled={camera_stream || !isModelLoaded}
@@ -308,37 +313,59 @@ function App() {
         </label>
       </div>
 
-      <div id="model-status-container" className="text-2xl">
+
+      <div className="bg-stone-700 shadow-lg relative flex justify-center items-center w-full max-w-full min-h-[300px]">
+        <canvas ref={inputCanvasRef} hidden></canvas>
+        <video
+          className='absolute inset-0 size-full object-contain'
+          ref={cameraRef}
+          onLoadedData={handle_cameraLoad}
+          hidden={!camera_stream}
+          autoPlay
+          playsInline
+          muted
+        ></video>
+        <img
+          id="img"
+          ref={imgRef}
+          src={imgSrc}
+          onLoad={handle_ImageLoad}
+          className="block inset-0 max-w-[480px] max-h-[360px] rounded-lg"
+        />
+        <canvas ref={overlayRef} className="absolute"></canvas>
+      </div>
+
+    
+      <div id="model-status-container" className="text-xl">
         <div
           id="inferenct-time-container"
-          className="flex justify-evenly text-xl my-6"
+          className="flex justify-evenly text-base my-4"
         >
           <p>
-            Warm up time: <span className="text-lime-500">{warnUpTime}ms</span>
+            Warm up: <span className="text-lime-500">{warnUpTime}ms</span>
           </p>
           <p>
-            Inference time:{" "}
-            <span className="text-lime-500">{inferenceTime}ms</span>
+            Inference: <span className="text-lime-500">{inferenceTime}ms</span>
           </p>
         </div>
         <p
-          className={isModelLoaded ? "" : "animate-text-loading"}
+          className={isModelLoaded ? "" : "animate-pulse"}
           ref={modelStatusRef}
         >
           Model not loaded
         </p>
       </div>
 
-      <details className="text-gray-200 group" open>
-        <summary className="my-5 hover:text-gray-400 cursor-pointer transition-colors duration-300">
+      <details className="text-gray-200 group" open={false}>
+        <summary className="my-4 hover:text-gray-400 cursor-pointer transition-colors duration-200">
           Detected objects
         </summary>
         <div
-          className="transition-all duration-300 ease-in-out transform origin-top
+          className="transition-all duration-200 ease-in-out transform origin-top
                   group-open:animate-details-show"
         >
           <table
-            className="text-left w-1/2 mx-auto border-collapse table-auto text-sm 
+            className="text-left w-full mx-auto border-collapse table-auto text-sm 
                 bg-gray-800 rounded-md overflow-hidden"
           >
             <thead className="bg-gray-700">

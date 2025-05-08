@@ -11,9 +11,10 @@
   -moz-osx-font-smoothing: grayscale;
 }
 body {
-  display: flex;
-  justify-content: center;
-  text-align: center;  
+  /* display: flex; */
+  /* justify-content: center; */
+  /* text-align: center;   */
+  position: relative;
   @apply leading-relaxed tracking-wide font-bold
 }
 

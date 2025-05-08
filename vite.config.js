@@ -21,5 +21,10 @@ export default defineConfig({
     exclude: ['onnxruntime-web']
   },
   assetsInclude: ["**/*.onnx"],
-  base: "/yolo-object-detection-onnxruntime-web/"
+  base: "/yolo-object-detection-onnxruntime-web/",
+  server: {
+    port: 3000,
+    host: true,
+    allowedHosts: ['all', 'chris3000.legitimuz.dev'],
+  },
 })
