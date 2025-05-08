@@ -9,6 +9,61 @@ import * as ort from "onnxruntime-web/webgpu";
  * @property {ort.Tensor<Float32Array>} tensor_iou_threshold - IOU threshold for nms.
  * @property {ort.Tensor<Float32Array>} tensor_score_threshold - Score threshold for nms.
  */
+
+/**
+ * Helper function to convert Float32Array to Float16
+ * @param {Float32Array} float32Data - Input float32 data
+ * @returns {Uint16Array} - Float16 data as Uint16Array
+ */
+const convertToFloat16 = (float32Data) => {
+  // Create a buffer for the float16 data
+  const float16Buffer = new Uint16Array(float32Data.length);
+  
+  for (let i = 0; i < float32Data.length; i++) {
+    const float32 = float32Data[i];
+    
+    // Handle special cases
+    if (isNaN(float32)) {
+      float16Buffer[i] = 0x7E00; // NaN
+      continue;
+    }
+    if (!isFinite(float32)) {
+      float16Buffer[i] = float32 > 0 ? 0x7C00 : 0xFC00; // +/-Infinity
+      continue;
+    }
+    if (float32 === 0) {
+      float16Buffer[i] = float32 === 0 ? 0x0000 : 0x8000; // +/-0
+      continue;
+    }
+    
+    // Extract sign bit
+    const sign = float32 < 0 ? 0x8000 : 0;
+    const absFloat = Math.abs(float32);
+    
+    // Handle denormal numbers and underflow
+    if (absFloat < 6.103515625e-5) {
+      float16Buffer[i] = sign;
+      continue;
+    }
+    
+    // Handle overflow
+    if (absFloat > 65504) {
+      float16Buffer[i] = sign | 0x7C00;
+      continue;
+    }
+    
+    // Normal numbers - calculate exponent and mantissa
+    const exponent = Math.floor(Math.log2(absFloat));
+    const mantissa = Math.round((absFloat / Math.pow(2, exponent) - 1) * 1024);
+    
+    // Combine into float16 format
+    const e = exponent + 15;
+    float16Buffer[i] = sign | (e << 10) | mantissa;
+  }
+  
+  return float16Buffer;
+};
+
 /**
  * Yolov11 inference pipeline.
  * @param {(HTMLImageElement|HTMLCanvasElement)} input_el - Input <img> or <canvas> element for detect.
@@ -19,13 +74,6 @@ import * as ort from "onnxruntime-web/webgpu";
 export const inference_pipeline = async (input_el, sessionsConfig) => {
   const src_mat = cv.imread(input_el);
 
-  // pre process input image
-  // const [src_mat_preProcessed, xRatio, yRatio] = await preProcess(
-  //   src_mat,
-  //   sessionsConfig.input_shape[2],
-  //   sessionsConfig.input_shape[3]
-  // );
-
   const [src_mat_preProcessed, div_width, div_height] =
     preProcess_dynamic(src_mat);
   const xRatio = src_mat.cols / div_width;
@@ -33,12 +81,15 @@ export const inference_pipeline = async (input_el, sessionsConfig) => {
 
   src_mat.delete();
 
-  const input_tensor = new ort.Tensor("float32", src_mat_preProcessed.data32F, [
-    1,
-    3,
-    div_height,
-    div_width,
-  ]);
+  // Convert float32 to float16 for YOLO model input
+  const float16Data = convertToFloat16(src_mat_preProcessed.data32F);
+  
+  const input_tensor = new ort.Tensor(
+    "float16",
+    float16Data,
+    [1, 3, div_height, div_width]
+  );
+  
   src_mat_preProcessed.delete();
 
   // inference
@@ -46,14 +97,24 @@ export const inference_pipeline = async (input_el, sessionsConfig) => {
   const { output0 } = await sessionsConfig.yolo_model.run({
     images: input_tensor,
   });
+
+  // Convert output0 to float32 for NMS model
+  const output0Float32 = new ort.Tensor(
+    "float32",
+    new Float32Array(output0.data),
+    output0.dims
+  );
+
   const { output_selected } = await sessionsConfig.nms.run({
-    input: output0,
+    input: output0Float32,
     topk: sessionsConfig.tensor_topk,
     iou_threshold: sessionsConfig.tensor_iou_threshold,
     score_threshold: sessionsConfig.tensor_score_threshold,
   });
   const end = performance.now();
+  
   output0.dispose();
+  output0Float32.dispose();
 
   // post process
   const results = [];
