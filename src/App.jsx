@@ -12,20 +12,6 @@ const topk = 20;
 const iou_threshold = 0.45;
 const score_threshold = 0.6;
 
-// config tensor
-const config = {
-  input_shape: input_shape,
-  tensor_topk: new ort.Tensor("int32", new Int32Array([topk])),
-  tensor_iou_threshold: new ort.Tensor(
-    "float16",
-    new Float16Array([iou_threshold])
-  ),
-  tensor_score_threshold: new ort.Tensor(
-    "float16",
-    new Float16Array([score_threshold])
-  ),
-};
-
 function App() {
   // setting Refs
   const deviceRef = useRef(null);
@@ -57,22 +43,54 @@ function App() {
   const inferenceRunning = useRef(false);
   const lastResults = useRef(null);
 
-  useEffect(() => {
-    loadModel();
-    getCameras();
+  const createConfig = useCallback((useFloat16 = false) => {
+    const DataArrayConstructor = useFloat16 ? Float16Array : Float32Array;
+    const floatType = useFloat16 ? "float16" : "float32";
+    
+    return {
+      input_shape: input_shape,
+      tensor_topk: new ort.Tensor("int32", new Int32Array([topk])),
+      tensor_iou_threshold: new ort.Tensor(
+        floatType,
+        new DataArrayConstructor([iou_threshold])
+      ),
+      tensor_score_threshold: new ort.Tensor(
+        floatType,
+        new DataArrayConstructor([score_threshold])
+      ),
+    };
+  }, []);
+
+  const getCameras = useCallback(async () => {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const videoDevices = devices.filter(
+      (device) => device.kind === "videoinput"
+    );
+    setCameras(videoDevices);
   }, []);
 
   const loadModel = useCallback(async () => {
     const modelStatusEl = modelStatusRef.current;
     modelStatusEl.textContent = "Loading model...";
-    modelStatusEl.style.color = "red";
+    modelStatusEl.style.color = "orange";
     setIsModelLoaded(false);
+
+    // Clear existing session if any
+    if (sessionsConfig) {
+      try {
+        sessionsConfig.yolo_model?.dispose();
+        sessionsConfig.nms?.dispose();
+        setSessionsConfig(null);
+      } catch (error) {
+        console.warn('Error disposing existing sessions:', error);
+      }
+    }
 
     const device = deviceRef.current.value;
     const selectedModel = modelRef.current.value;
     const customModel = customModels.find(
       (model) => model.url === selectedModel
-    ); // if selected custom model
+    );
 
     const model_path = customModel
       ? customModel.url
@@ -80,6 +98,9 @@ function App() {
     const nms_path = `${window.location.href}/yolo-decoder.onnx`;
 
     try {
+      // Create initial config with Float32
+      const config = createConfig(false);
+      
       // load model and warm up
       const start = performance.now();
       const { yolo_model, nms } = await model_loader(
@@ -99,16 +120,33 @@ function App() {
         tensor_score_threshold: config.tensor_score_threshold,
       });
 
-      modelStatusEl.textContent = "Model loaded";
+      modelStatusEl.textContent = "Model loaded successfully";
       modelStatusEl.style.color = "green";
       setWarnUpTime((end - start).toFixed(2));
       setIsModelLoaded(true);
     } catch (error) {
-      modelStatusEl.textContent = "Model loading failed";
+      console.error("Model loading error:", error);
+      
+      // Handle WebGPU-specific errors
+      if (error.message.includes('WebGPU')) {
+        modelStatusEl.textContent = error.message;
+        // Automatically switch to WASM backend
+        if (deviceRef.current && deviceRef.current.value !== 'wasm') {
+          deviceRef.current.value = 'wasm';
+          // Try loading with WASM after a short delay to ensure cleanup
+          setTimeout(() => loadModel(), 100);
+        }
+      } else {
+        modelStatusEl.textContent = `Model loading failed: ${error.message}`;
+      }
       modelStatusEl.style.color = "red";
-      console.error(error);
     }
-  }, [customModels]);
+  }, [customModels, createConfig, sessionsConfig]);
+
+  useEffect(() => {
+    loadModel();
+    getCameras();
+  }, [loadModel, getCameras]);
 
   // handles
   const handle_AddModel = useCallback((event) => {
@@ -142,14 +180,6 @@ function App() {
     setInferenceTime(results_inferenceTime);
     draw_bounding_boxes(results, overlayRef.current);
   }, [sessionsConfig]);
-
-  const getCameras = useCallback(async () => {
-    const devices = await navigator.mediaDevices.enumerateDevices();
-    const videoDevices = devices.filter(
-      (device) => device.kind === "videoinput"
-    );
-    setCameras(videoDevices);
-  }, []);
 
   const handle_ToggleCamera = useCallback(async () => {
     if (camera_stream) {

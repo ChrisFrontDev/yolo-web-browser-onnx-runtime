@@ -26,5 +26,9 @@ export default defineConfig({
     port: 3000,
     host: true,
     allowedHosts: ['all', 'chris3000.legitimuz.dev'],
+    headers: {
+      'Cross-Origin-Opener-Policy': 'same-origin',
+      'Cross-Origin-Embedder-Policy': 'require-corp'
+    }
   },
 })
