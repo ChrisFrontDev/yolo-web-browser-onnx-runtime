@@ -11,6 +11,10 @@ export async function draw_bounding_boxes(predictions, overlay_el) {
   // Clear the canvas
   ctx.clearRect(0, 0, overlay_el.width, overlay_el.height);
 
+  // Calculate scale factors from model input size to overlay size
+  const scaleX = overlay_el.width / 320;
+  const scaleY = overlay_el.height / 240;
+
   // Calculate diagonal length of the canvas
   const diagonalLength = Math.sqrt(
     Math.pow(overlay_el.width, 2) + Math.pow(overlay_el.height, 2)
@@ -25,16 +29,21 @@ export async function draw_bounding_boxes(predictions, overlay_el) {
     const rgbaFillColor = `rgba(${color[0]}, ${color[1]}, ${color[2]}, ${color[3]})`;
     const rgbaBorderColor = `rgba(${borderColor[0]}, ${borderColor[1]}, ${borderColor[2]}, ${borderColor[3]})`;
 
+    // Scale bounding box coordinates
     const [x1, y1, width, height] = predict.bbox;
+    const sx1 = x1 * scaleX;
+    const sy1 = y1 * scaleY;
+    const swidth = width * scaleX;
+    const sheight = height * scaleY;
 
     // Draw filled rectangle with transparency
     ctx.fillStyle = rgbaFillColor;
-    ctx.fillRect(x1, y1, width, height);
+    ctx.fillRect(sx1, sy1, swidth, sheight);
 
     // Draw border
     ctx.lineWidth = lineWidth;
     ctx.strokeStyle = rgbaBorderColor;
-    ctx.strokeRect(x1, y1, width, height);
+    ctx.strokeRect(sx1, sy1, swidth, sheight);
 
     // Draw text and background
     ctx.fillStyle = rgbaBorderColor;
@@ -46,19 +55,19 @@ export async function draw_bounding_boxes(predictions, overlay_el) {
     const textHeight = parseInt(ctx.font, 10);
 
     // Calculate the Y position for the text
-    let textY = y1 - 5;
-    let rectY = y1 - textHeight - 4;
+    let textY = sy1 - 5;
+    let rectY = sy1 - textHeight - 4;
 
     // Check if the text will be outside the canvas
     if (rectY < 0) {
       // Adjust the Y position to be inside the canvas
-      textY = y1 + textHeight + 5;
-      rectY = y1 + 1;
+      textY = sy1 + textHeight + 5;
+      rectY = sy1 + 1;
     }
 
-    ctx.fillRect(x1 - 1, rectY, textWidth + 4, textHeight + 4);
+    ctx.fillRect(sx1 - 1, rectY, textWidth + 4, textHeight + 4);
     ctx.fillStyle = "white";
-    ctx.fillText(text, x1, textY);
+    ctx.fillText(text, sx1, textY);
   });
 }
 

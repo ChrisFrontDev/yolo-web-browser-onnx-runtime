@@ -1,9 +1,8 @@
 import "./assets/App.css";
 import { useEffect, useRef, useState, useCallback } from "react";
-import { model_loader } from "./utils/model_loader";
-import { inference_pipeline } from "./utils/inference_pipeline";
 import { draw_bounding_boxes } from "./utils/draw_bounding_boxes";
 import classes from "./utils/yolo_classes.json";
+import InferenceWorker from './worker/inference.worker.js?worker';
 
 // config
 const input_shape = [1, 3, 192, 192];
@@ -19,7 +18,6 @@ function App() {
   const [cameras, setCameras] = useState([]);
   const cameraSelectorRef = useRef(null);
   const [camera_stream, setCameraStream] = useState(null);
-  const [sessionsConfig, setSessionsConfig] = useState(null);
 
   // content Refs
   const imgRef = useRef(null);
@@ -29,7 +27,6 @@ function App() {
   const inputCanvasRef = useRef(null);
 
   // model status Ref
-  const [warnUpTime, setWarnUpTime] = useState(0);
   const [inferenceTime, setInferenceTime] = useState(0);
   const modelStatusRef = useRef(null);
   const [details, setDetails] = useState([]);
@@ -40,23 +37,47 @@ function App() {
 
   // Add this at the top with other refs
   const inferenceRunning = useRef(false);
-  const lastResults = useRef(null);
+  const workerRef = useRef(null);
 
+  // Initialize the worker first
   useEffect(() => {
-    loadModel();
-    getCameras();
+    workerRef.current = new InferenceWorker();
+    workerRef.current.onmessage = (e) => {
+      console.log('Main thread received message from worker:', e.data);
+      const { type, results, inferenceTime, error } = e.data;
+      if (type === 'result') {
+        console.log('Inference results:', results);
+        setDetails(results);
+        setInferenceTime(inferenceTime);
+        draw_bounding_boxes(results, overlayRef.current);
+      }
+      if (type === 'loaded') {
+        setIsModelLoaded(true);
+        modelStatusRef.current.textContent = "Model loaded (worker)";
+        modelStatusRef.current.style.color = "green";
+      }
+      if (type === 'error') {
+        console.error('Worker error:', error);
+        modelStatusRef.current.textContent = `Worker error: ${error}`;
+        modelStatusRef.current.style.color = "red";
+      }
+    };
+    workerRef.current.onerror = (e) => {
+      console.error('Worker script error:', e);
+    };
+    return () => {
+      workerRef.current?.terminate();
+    };
   }, []);
 
-  // Helper to dynamically import ONNX Runtime submodule
-  const importOrt = async (device) => {
-    if (device === "webgpu") {
-      return await import("onnxruntime-web/webgpu");
-    } else if (device === "webgl") {
-      return await import("onnxruntime-web/webgl");
-    } else {
-      return await import("onnxruntime-web");
+  // Only call loadModel/getCameras after worker is ready
+  useEffect(() => {
+    if (workerRef.current) {
+      loadModel();
+      getCameras();
     }
-  };
+    // eslint-disable-next-line
+  }, [workerRef.current]);
 
   const loadModel = useCallback(async () => {
     const modelStatusEl = modelStatusRef.current;
@@ -64,7 +85,6 @@ function App() {
     modelStatusEl.style.color = "red";
     setIsModelLoaded(false);
 
-    let device = deviceRef.current.value;
     const selectedModel = modelRef.current.value;
     const customModel = customModels.find(
       (model) => model.url === selectedModel
@@ -75,96 +95,20 @@ function App() {
       : `${window.location.href}/models/${selectedModel}.onnx`;
     const nms_path = `${window.location.href}/yolo-decoder.onnx`;
 
-    // Helper to try loading a model with a given device/backend
-    const tryLoad = async (deviceToTry) => {
-      console.log(`[ORT] Attempting to load model with backend: ${deviceToTry}`);
-      console.log(`[ORT] Model path:`, model_path);
-      console.log(`[ORT] NMS path:`, nms_path);
-      // Dynamically import ort
-      const importedOrt = await importOrt(deviceToTry);
-      // Prepare config tensors using importedOrt
-      const configWithOrt = {
-        input_shape: input_shape,
-        tensor_topk: new importedOrt.Tensor("int32", new Int32Array([topk])),
-        tensor_iou_threshold: new importedOrt.Tensor(
-          "float32",
-          new Float32Array([iou_threshold])
-        ),
-        tensor_score_threshold: new importedOrt.Tensor(
-          "float32",
-          new Float32Array([score_threshold])
-        ),
-      };
-      const start = performance.now();
-      const { yolo_model, nms } = await model_loader(
-        importedOrt,
-        deviceToTry,
-        model_path,
-        nms_path,
-        configWithOrt
-      );
-      const end = performance.now();
-      setSessionsConfig({
-        yolo_model: yolo_model,
-        nms: nms,
-        input_shape: input_shape,
-        tensor_topk: configWithOrt.tensor_topk,
-        tensor_iou_threshold: configWithOrt.tensor_iou_threshold,
-        tensor_score_threshold: configWithOrt.tensor_score_threshold,
-        ort: importedOrt,
-      });
-      setWarnUpTime((end - start).toFixed(2));
-      setIsModelLoaded(true);
-      console.log(`[ORT] Model loaded successfully with backend: ${deviceToTry} (warmup: ${(end - start).toFixed(2)}ms)`);
-    };
-
-    try {
-      await tryLoad(device);
-      modelStatusEl.textContent = "Model loaded";
-      modelStatusEl.style.color = "green";
-    } catch (error) {
-      // Check for WASM SIMD or backend errors
-      const errorMsg = error?.toString() || "";
-      const isSIMDOrBackendError =
-        errorMsg.includes("no available backend found") ||
-        errorMsg.includes("WebAssembly SIMD is not supported") ||
-        errorMsg.includes("no backend");
-
-      console.error(`[ORT] Model loading failed with backend: ${device}`, error);
-
-      // Fallback logic: try the other backend if possible
-      let fallbackDevice = null;
-      if (isSIMDOrBackendError) {
-        if (device === "wasm") fallbackDevice = "webgl";
-        else if (device === "webgl") fallbackDevice = "wasm";
-      }
-
-      if (fallbackDevice) {
-        console.log(`[ORT] Attempting fallback to backend: ${fallbackDevice}`);
-        try {
-          await tryLoad(fallbackDevice);
-          modelStatusEl.textContent = `Model loaded (fallback to ${fallbackDevice})`;
-          modelStatusEl.style.color = "orange";
-          console.log(`[ORT] Model loaded successfully with fallback backend: ${fallbackDevice}`);
-          return;
-        } catch (fallbackError) {
-          // If fallback also fails, show user-friendly message
-          modelStatusEl.textContent =
-            "Model loading failed: Your device or browser does not support the required features for ONNX Runtime Web. Please try a newer device or browser.";
-          modelStatusEl.style.color = "red";
-          console.error(`[ORT] Fallback backend (${fallbackDevice}) also failed.`, fallbackError);
-          console.error("Primary and fallback backend failed:", error, fallbackError);
-          setIsModelLoaded(false);
-          return;
+    // Send model load request to worker
+    workerRef.current.postMessage({
+      type: 'load',
+      data: {
+        modelPath: model_path,
+        nmsPath: nms_path,
+        config: {
+          input_shape: input_shape,
+          topk,
+          iou_threshold,
+          score_threshold,
         }
       }
-
-      // If not a backend error, show the original error
-      modelStatusEl.textContent = "Model loading failed";
-      modelStatusEl.style.color = "red";
-      setIsModelLoaded(false);
-      console.error(`[ORT] Model loading failed with unknown error:`, error);
-    }
+    });
   }, [customModels]);
 
   // handles
@@ -191,16 +135,15 @@ function App() {
   const handle_ImageLoad = useCallback(async () => {
     overlayRef.current.width = imgRef.current.width;
     overlayRef.current.height = imgRef.current.height;
-    if (!sessionsConfig || !sessionsConfig.ort) return;
-    const [results, results_inferenceTime] = await inference_pipeline(
-      sessionsConfig.ort,
-      imgRef.current,
-      sessionsConfig
-    );
-    setDetails(results);
-    setInferenceTime(results_inferenceTime);
-    draw_bounding_boxes(results, overlayRef.current);
-  }, [sessionsConfig]);
+    if (!isModelLoaded) return;
+    const ctx = inputCanvasRef.current.getContext('2d');
+    ctx.drawImage(imgRef.current, 0, 0, imgRef.current.width, imgRef.current.height);
+    const imageData = ctx.getImageData(0, 0, imgRef.current.width, imgRef.current.height);
+    workerRef.current.postMessage({
+      type: 'infer',
+      data: { imageData }
+    });
+  }, [isModelLoaded]);
 
   const getCameras = useCallback(async () => {
     const devices = await navigator.mediaDevices.enumerateDevices();
@@ -236,6 +179,10 @@ function App() {
   }, [camera_stream]);
 
   const handle_cameraLoad = useCallback(() => {
+    if (!isModelLoaded) {
+      console.log('Camera loaded, but model not loaded yet. Waiting...');
+      return;
+    }
     const inputCanvasCtx = inputCanvasRef.current.getContext("2d", {
       willReadFrequently: true,
       alpha: false
@@ -246,22 +193,32 @@ function App() {
     
     inputCanvasCtx.canvas.width = processWidth;
     inputCanvasCtx.canvas.height = processHeight;
-    overlayRef.current.width = processWidth;
-    overlayRef.current.height = processHeight;
+    // Set overlay canvas to match displayed video size
+    const videoWidth = cameraRef.current.videoWidth;
+    const videoHeight = cameraRef.current.videoHeight;
+    overlayRef.current.width = videoWidth;
+    overlayRef.current.height = videoHeight;
     
     inputCanvasCtx.imageSmoothingEnabled = false;
     
     handle_frame_continuous(inputCanvasCtx);
-  }, [sessionsConfig]);
+  }, [isModelLoaded]);
 
   const handle_frame_continuous = useCallback(
     async (ctx) => {
+      console.log('handle_frame_continuous called, isModelLoaded:', isModelLoaded);
       if (!cameraRef.current.srcObject) {
         return;
       }
 
       if (inferenceRunning.current) {
         setTimeout(() => handle_frame_continuous(ctx), 200);
+        return;
+      }
+
+      // Check if video is ready
+      if (cameraRef.current.readyState < 2) { // HAVE_CURRENT_DATA
+        setTimeout(() => handle_frame_continuous(ctx), 100);
         return;
       }
 
@@ -276,23 +233,14 @@ function App() {
           ctx.canvas.height
         );
 
-        if (!sessionsConfig || !sessionsConfig.ort) return;
-        const [results, results_inferenceTime] = await inference_pipeline(
-          sessionsConfig.ort,
-          inputCanvasRef.current,
-          sessionsConfig
-        );
-
-        if (
-          results.length > 0 ||
-          !lastResults.current ||
-          Math.abs(parseFloat(results_inferenceTime) - parseFloat(inferenceTime)) > 200
-        ) {
-          setDetails(results);
-          setInferenceTime(results_inferenceTime);
-          draw_bounding_boxes(results, overlayRef.current);
-          lastResults.current = results;
-        }
+        if (!isModelLoaded) return;
+        const imageData = ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height);
+        console.log('Main thread sending camera frame:', imageData.width, imageData.height);
+        workerRef.current.postMessage({
+          type: 'infer',
+          data: { imageData }
+        });
+        console.log('Main thread posted infer message to worker');
       } catch (error) {
         console.error("Inference error:", error);
       } finally {
@@ -301,7 +249,7 @@ function App() {
 
       setTimeout(() => handle_frame_continuous(ctx), 250);
     },
-    [sessionsConfig, inferenceTime]
+    [isModelLoaded]
   );
 
   return (
@@ -420,9 +368,6 @@ function App() {
           id="inferenct-time-container"
           className="flex justify-evenly text-base my-4"
         >
-          <p>
-            Warm up: <span className="text-lime-500">{warnUpTime}ms</span>
-          </p>
           <p>
             Inference: <span className="text-lime-500">{inferenceTime}ms</span>
           </p>
