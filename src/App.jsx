@@ -64,7 +64,7 @@ function App() {
     modelStatusEl.style.color = "red";
     setIsModelLoaded(false);
 
-    const device = deviceRef.current.value;
+    let device = deviceRef.current.value;
     const selectedModel = modelRef.current.value;
     const customModel = customModels.find(
       (model) => model.url === selectedModel
@@ -75,9 +75,13 @@ function App() {
       : `${window.location.href}/models/${selectedModel}.onnx`;
     const nms_path = `${window.location.href}/yolo-decoder.onnx`;
 
-    try {
+    // Helper to try loading a model with a given device/backend
+    const tryLoad = async (deviceToTry) => {
+      console.log(`[ORT] Attempting to load model with backend: ${deviceToTry}`);
+      console.log(`[ORT] Model path:`, model_path);
+      console.log(`[ORT] NMS path:`, nms_path);
       // Dynamically import ort
-      const importedOrt = await importOrt(device);
+      const importedOrt = await importOrt(deviceToTry);
       // Prepare config tensors using importedOrt
       const configWithOrt = {
         input_shape: input_shape,
@@ -91,17 +95,15 @@ function App() {
           new Float32Array([score_threshold])
         ),
       };
-      // load model and warm up
       const start = performance.now();
       const { yolo_model, nms } = await model_loader(
         importedOrt,
-        device,
+        deviceToTry,
         model_path,
         nms_path,
         configWithOrt
       );
       const end = performance.now();
-
       setSessionsConfig({
         yolo_model: yolo_model,
         nms: nms,
@@ -111,15 +113,57 @@ function App() {
         tensor_score_threshold: configWithOrt.tensor_score_threshold,
         ort: importedOrt,
       });
-
-      modelStatusEl.textContent = "Model loaded";
-      modelStatusEl.style.color = "green";
       setWarnUpTime((end - start).toFixed(2));
       setIsModelLoaded(true);
+      console.log(`[ORT] Model loaded successfully with backend: ${deviceToTry} (warmup: ${(end - start).toFixed(2)}ms)`);
+    };
+
+    try {
+      await tryLoad(device);
+      modelStatusEl.textContent = "Model loaded";
+      modelStatusEl.style.color = "green";
     } catch (error) {
+      // Check for WASM SIMD or backend errors
+      const errorMsg = error?.toString() || "";
+      const isSIMDOrBackendError =
+        errorMsg.includes("no available backend found") ||
+        errorMsg.includes("WebAssembly SIMD is not supported") ||
+        errorMsg.includes("no backend");
+
+      console.error(`[ORT] Model loading failed with backend: ${device}`, error);
+
+      // Fallback logic: try the other backend if possible
+      let fallbackDevice = null;
+      if (isSIMDOrBackendError) {
+        if (device === "wasm") fallbackDevice = "webgl";
+        else if (device === "webgl") fallbackDevice = "wasm";
+      }
+
+      if (fallbackDevice) {
+        console.log(`[ORT] Attempting fallback to backend: ${fallbackDevice}`);
+        try {
+          await tryLoad(fallbackDevice);
+          modelStatusEl.textContent = `Model loaded (fallback to ${fallbackDevice})`;
+          modelStatusEl.style.color = "orange";
+          console.log(`[ORT] Model loaded successfully with fallback backend: ${fallbackDevice}`);
+          return;
+        } catch (fallbackError) {
+          // If fallback also fails, show user-friendly message
+          modelStatusEl.textContent =
+            "Model loading failed: Your device or browser does not support the required features for ONNX Runtime Web. Please try a newer device or browser.";
+          modelStatusEl.style.color = "red";
+          console.error(`[ORT] Fallback backend (${fallbackDevice}) also failed.`, fallbackError);
+          console.error("Primary and fallback backend failed:", error, fallbackError);
+          setIsModelLoaded(false);
+          return;
+        }
+      }
+
+      // If not a backend error, show the original error
       modelStatusEl.textContent = "Model loading failed";
       modelStatusEl.style.color = "red";
-      console.error(error);
+      setIsModelLoaded(false);
+      console.error(`[ORT] Model loading failed with unknown error:`, error);
     }
   }, [customModels]);
 

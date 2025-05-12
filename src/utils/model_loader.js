@@ -4,6 +4,7 @@ export async function model_loader(ort, device, model_path, nms_path, config) {
   // Set thread count for CPU execution
   if (device === 'wasm') {
     ort.env.wasm.numThreads = 2; // Limit threads for mobile devices
+    ort.env.wasm.simd = true;
   }
 
   // Configure memory handler
