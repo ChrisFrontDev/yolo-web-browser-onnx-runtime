@@ -25,6 +25,6 @@ export default defineConfig({
   server: {
     port: 3000,
     host: true,
-    allowedHosts: ['all', 'chris3000.legitimuz.dev'],
+    allowedHosts: ['all', 'chris3003.legitimuz.dev'],
   },
 })

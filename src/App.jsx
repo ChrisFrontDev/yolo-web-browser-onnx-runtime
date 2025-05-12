@@ -1,6 +1,5 @@
 import "./assets/App.css";
 import { useEffect, useRef, useState, useCallback } from "react";
-import * as ort from "onnxruntime-web/webgpu";
 import { model_loader } from "./utils/model_loader";
 import { inference_pipeline } from "./utils/inference_pipeline";
 import { draw_bounding_boxes } from "./utils/draw_bounding_boxes";
@@ -11,20 +10,6 @@ const input_shape = [1, 3, 192, 192];
 const topk = 20;
 const iou_threshold = 0.45;
 const score_threshold = 0.6;
-
-// config tensor
-const config = {
-  input_shape: input_shape,
-  tensor_topk: new ort.Tensor("int32", new Int32Array([topk])),
-  tensor_iou_threshold: new ort.Tensor(
-    "float32",
-    new Float32Array([iou_threshold])
-  ),
-  tensor_score_threshold: new ort.Tensor(
-    "float32",
-    new Float32Array([score_threshold])
-  ),
-};
 
 function App() {
   // setting Refs
@@ -62,6 +47,17 @@ function App() {
     getCameras();
   }, []);
 
+  // Helper to dynamically import ONNX Runtime submodule
+  const importOrt = async (device) => {
+    if (device === "webgpu") {
+      return await import("onnxruntime-web/webgpu");
+    } else if (device === "webgl") {
+      return await import("onnxruntime-web/webgl");
+    } else {
+      return await import("onnxruntime-web");
+    }
+  };
+
   const loadModel = useCallback(async () => {
     const modelStatusEl = modelStatusRef.current;
     modelStatusEl.textContent = "Loading model...";
@@ -72,7 +68,7 @@ function App() {
     const selectedModel = modelRef.current.value;
     const customModel = customModels.find(
       (model) => model.url === selectedModel
-    ); // if selected custom model
+    );
 
     const model_path = customModel
       ? customModel.url
@@ -80,13 +76,29 @@ function App() {
     const nms_path = `${window.location.href}/yolo-decoder.onnx`;
 
     try {
+      // Dynamically import ort
+      const importedOrt = await importOrt(device);
+      // Prepare config tensors using importedOrt
+      const configWithOrt = {
+        input_shape: input_shape,
+        tensor_topk: new importedOrt.Tensor("int32", new Int32Array([topk])),
+        tensor_iou_threshold: new importedOrt.Tensor(
+          "float32",
+          new Float32Array([iou_threshold])
+        ),
+        tensor_score_threshold: new importedOrt.Tensor(
+          "float32",
+          new Float32Array([score_threshold])
+        ),
+      };
       // load model and warm up
       const start = performance.now();
       const { yolo_model, nms } = await model_loader(
+        importedOrt,
         device,
         model_path,
         nms_path,
-        config
+        configWithOrt
       );
       const end = performance.now();
 
@@ -94,9 +106,10 @@ function App() {
         yolo_model: yolo_model,
         nms: nms,
         input_shape: input_shape,
-        tensor_topk: config.tensor_topk,
-        tensor_iou_threshold: config.tensor_iou_threshold,
-        tensor_score_threshold: config.tensor_score_threshold,
+        tensor_topk: configWithOrt.tensor_topk,
+        tensor_iou_threshold: configWithOrt.tensor_iou_threshold,
+        tensor_score_threshold: configWithOrt.tensor_score_threshold,
+        ort: importedOrt,
       });
 
       modelStatusEl.textContent = "Model loaded";
@@ -134,7 +147,9 @@ function App() {
   const handle_ImageLoad = useCallback(async () => {
     overlayRef.current.width = imgRef.current.width;
     overlayRef.current.height = imgRef.current.height;
+    if (!sessionsConfig || !sessionsConfig.ort) return;
     const [results, results_inferenceTime] = await inference_pipeline(
+      sessionsConfig.ort,
       imgRef.current,
       sessionsConfig
     );
@@ -207,7 +222,7 @@ function App() {
       }
 
       inferenceRunning.current = true;
-      
+
       try {
         ctx.drawImage(
           cameraRef.current,
@@ -217,13 +232,18 @@ function App() {
           ctx.canvas.height
         );
 
+        if (!sessionsConfig || !sessionsConfig.ort) return;
         const [results, results_inferenceTime] = await inference_pipeline(
+          sessionsConfig.ort,
           inputCanvasRef.current,
           sessionsConfig
         );
 
-        if (results.length > 0 || !lastResults.current || 
-            Math.abs(parseFloat(results_inferenceTime) - parseFloat(inferenceTime)) > 200) {
+        if (
+          results.length > 0 ||
+          !lastResults.current ||
+          Math.abs(parseFloat(results_inferenceTime) - parseFloat(inferenceTime)) > 200
+        ) {
           setDetails(results);
           setInferenceTime(results_inferenceTime);
           draw_bounding_boxes(results, overlayRef.current);
@@ -297,6 +317,7 @@ function App() {
           <select name="device-selector" ref={deviceRef} onChange={loadModel}>
             <option value="wasm">Wasm(cpu)</option>
             <option value="webgpu">webGPU</option>
+            <option value="webgl">WebGL</option>
           </select>
         </div>
         <div id="model-selector-container">

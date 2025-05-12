@@ -1,5 +1,4 @@
-import * as ort from "onnxruntime-web/webgpu";
-
+/* global cv */
 /**
  * @typedef {Object} sessionsConfig
  * @property {ort.InferenceSession} yolo_model - YOLO session.
@@ -11,12 +10,13 @@ import * as ort from "onnxruntime-web/webgpu";
  */
 /**
  * Yolov11 inference pipeline.
+ * @param {ort.InferenceSession} ort - ort session.
  * @param {(HTMLImageElement|HTMLCanvasElement)} input_el - Input <img> or <canvas> element for detect.
  * @param {sessionsConfig} sessionsConfig - Configuration for the model.
  *
  * @returns {[Array[Object], Number]} - Array of predictions and inference time.
  */
-export const inference_pipeline = async (input_el, sessionsConfig) => {
+export const inference_pipeline = async (ort, input_el, sessionsConfig) => {
   const src_mat = cv.imread(input_el);
 
   // pre process input image
@@ -85,56 +85,6 @@ export const inference_pipeline = async (input_el, sessionsConfig) => {
   }
   output_selected.dispose();
   return [results, (end - start).toFixed(2)];
-};
-
-/**
- * Pre process input image.
- *
- * Resize and normalize image.
- *
- *
- * @param {cv.Mat} mat - Pre process yolo model input image.
- * @param {Number} input_width - Yolo model input width.
- * @param {Number} input_height - Yolo model input height.
- * @returns {cv.Mat} Processed input mat.
- */
-const preProcess = (mat, input_width, input_height) => {
-  cv.cvtColor(mat, mat, cv.COLOR_RGBA2RGB);
-
-  // Resize to dimensions divisible by 32
-  const [div_width, div_height] = divStride(32, mat.cols, mat.rows);
-  cv.resize(mat, mat, new cv.Size(div_width, div_height));
-
-  // Padding to square
-  const max_dim = Math.max(div_width, div_height);
-  const right_pad = max_dim - div_width;
-  const bottom_pad = max_dim - div_height;
-  cv.copyMakeBorder(
-    mat,
-    mat,
-    0,
-    bottom_pad,
-    0,
-    right_pad,
-    cv.BORDER_CONSTANT,
-    new cv.Scalar(0, 0, 0)
-  );
-
-  // Calculate ratios
-  const xRatio = mat.cols / input_width;
-  const yRatio = mat.rows / input_height;
-
-  // Resize to input dimensions and normalize to [0, 1]
-  const preProcessed = cv.blobFromImage(
-    mat,
-    1 / 255.0,
-    new cv.Size(input_width, input_height),
-    new cv.Scalar(0, 0, 0),
-    false,
-    false
-  );
-
-  return [preProcessed, xRatio, yRatio];
 };
 
 /**

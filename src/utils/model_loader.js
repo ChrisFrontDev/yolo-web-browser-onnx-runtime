@@ -1,6 +1,4 @@
-import * as ort from "onnxruntime-web/webgpu";
-
-export async function model_loader(device, model_path, nms_path, config) {
+export async function model_loader(ort, device, model_path, nms_path, config) {
   ort.env.wasm.wasmPaths = `./`;
   
   // Set thread count for CPU execution
